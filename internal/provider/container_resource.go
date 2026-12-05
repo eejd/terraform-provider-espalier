@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -344,6 +345,12 @@ func (r *containerResource) Read(ctx context.Context, req resource.ReadRequest, 
 	}
 	// Deleted outside Terraform: drop it from state so it is planned again.
 	r.read(ctx, state.ID.ValueString(), state, &resp.State, &resp.Diagnostics, func() { resp.State.RemoveResource(ctx) })
+	if state.ResourceUUID.IsNull() && !resp.State.Raw.IsNull() && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddWarning("Adopting a container by its observed identity", fmt.Sprintf(
+			"The state of container %s has no resource_uuid (imported, or from before containers were stamped). "+
+				"The container found under the name is taken as this resource's; its uuid label is recorded if it has one, "+
+				"else it keeps matching by name.", state.ID.ValueString()))
+	}
 }
 
 // Update starts or stops the container, or records an image or memory
@@ -524,6 +531,9 @@ func parseSize(s string) (int64, bool) {
 		return 0, false
 	}
 	shift := map[string]uint{"": 0, "K": 10, "M": 20, "G": 30, "T": 40, "P": 50}[m[2]]
+	if n > math.MaxInt64>>shift {
+		return 0, false // overflows int64
+	}
 	return n << shift, true
 }
 

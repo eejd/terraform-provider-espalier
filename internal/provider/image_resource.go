@@ -172,6 +172,11 @@ func (r *imageResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		resp.State.RemoveResource(ctx)
 		return
 	}
+	if state.Digest.IsNull() {
+		resp.Diagnostics.AddWarning("Adopting an image by its observed identity", fmt.Sprintf(
+			"The state of image %s has no digest (imported, or from before images were identified). "+
+				"The image found under the name is taken as this resource's, and its digest is recorded now.", img.Name))
+	}
 	state.ID = types.StringValue(img.Name)
 	state.Digest = types.StringValue(img.Digest)
 	if state.KeepLocally.IsNull() {

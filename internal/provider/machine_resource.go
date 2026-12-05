@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -241,6 +242,13 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 	began := time.Now().Truncate(time.Second)
 	if err := r.client.CreateMachine(ctx, spec); err != nil {
 		resp.Diagnostics.AddError("Creating machine failed", err.Error())
+		if nameTaken(err) {
+			// A machine of the name appeared since the check: not ours, whatever
+			// its creation time says.
+			resp.Diagnostics.AddWarning("Machine left in place", fmt.Sprintf(
+				"The runtime refused the name %s as taken; the machine there was not created by this operation, and was not removed.", name))
+			return
+		}
 		r.discard(ctx, name, began, &resp.Diagnostics)
 		return
 	}
@@ -266,6 +274,18 @@ func (r *machineResource) Create(ctx context.Context, req resource.CreateRequest
 		r.discard(ctx, name, began, &resp.Diagnostics)
 		resp.State.RemoveResource(ctx)
 	}
+}
+
+// nameTaken reports whether the runtime's error says the machine's name is in
+// use, rather than that something failed after it made the machine.
+func nameTaken(err error) bool {
+	text := strings.ToLower(err.Error())
+	for _, s := range []string{"already exists", "already in use", "name conflict", "name is taken"} {
+		if strings.Contains(text, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // madeSince reports whether the machine was created at or after began.
@@ -318,6 +338,11 @@ func (r *machineResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 	r.read(ctx, state.ID.ValueString(), state, &resp.State, &resp.Diagnostics, func() { resp.State.RemoveResource(ctx) })
+	if state.Created.IsNull() && !resp.State.Raw.IsNull() && !resp.Diagnostics.HasError() {
+		resp.Diagnostics.AddWarning("Adopting a machine by its observed identity", fmt.Sprintf(
+			"The state of machine %s has no created/container_id identity (imported, or from before machines were identified). "+
+				"The machine found under the name is taken as this resource's, and its identity is recorded now.", state.ID.ValueString()))
+	}
 }
 
 // Update applies changed settings (restarting a running machine), and starts

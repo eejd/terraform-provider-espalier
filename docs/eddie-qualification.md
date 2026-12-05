@@ -68,6 +68,10 @@ Fixed policy, not configuration (`internal/provider/policy.go`):
   uuid, a machine created at or after the create began, an image that was absent before the pull.
   Anything else of that name is left alone, with a warning. A container that fails to start is removed
   rather than recorded.
+* **A refused name is never cleaned up.** If the runtime says the name is taken when a machine is
+  created (a machine appeared after the existence check), nothing is deleted, whatever its creation time.
+* **Adopting an identity warns.** A Read of a state without identity (import, or older state) adds a
+  warning, and records the identity it finds; a container without a uuid label keeps matching by name.
 * **Repeated destroy** is a no-op: an object already gone is not an error and nothing is deleted.
 
 ### Secrets
@@ -77,7 +81,8 @@ Fixed policy, not configuration (`internal/provider/policy.go`):
 `--registry-password`, `--token` and `--secret`, hides the process (entrypoint and command) of a
 created container, and scrubs those values, and the values passed in the environment of the CLI
 (`client.WithEnv`), from standard error (`internal/client/redact.go`). Values shorter than four
-characters are only redacted in argument lists.
+characters are only redacted in argument lists. Sizes that overflow int64 (e.g. `17179869188G`) are
+refused rather than wrapped.
 
 ### Global defaults and builders
 

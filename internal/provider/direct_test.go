@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/thorstenpfister/terraform-provider-espalier/internal/client"
@@ -138,4 +139,14 @@ func withUUID(t *testing.T, uuid string) {
 	prior := newUUID
 	newUUID = func() string { return uuid }
 	t.Cleanup(func() { newUUID = prior })
+}
+
+// stringIn is a string attribute of a state, "" if null.
+func (h *harness) stringIn(st tfsdk.State, name string) string {
+	h.t.Helper()
+	var v types.String
+	if d := st.GetAttribute(context.Background(), path.Root(name), &v); d.HasError() {
+		h.t.Fatal(d)
+	}
+	return v.ValueString()
 }

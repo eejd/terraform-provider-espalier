@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -298,12 +299,17 @@ func TestMachineCreateCancelledMidway(t *testing.T) {
 type racingMachines struct {
 	*fakeRuntime
 	checked bool
+	created string // of the machine that appears; an old time if empty
 }
 
 func (r *racingMachines) Machine(ctx context.Context, name string) (*client.Machine, error) {
 	if !r.checked {
 		r.checked = true
-		r.fakeRuntime.addMachine(name, "2026-01-01T00:00:00Z", name+"-aaaaaa")
+		created := r.created
+		if created == "" {
+			created = "2026-01-01T00:00:00Z"
+		}
+		r.fakeRuntime.addMachine(name, created, name+"-aaaaaa")
 		return nil, nil
 	}
 	return r.fakeRuntime.Machine(ctx, name)
@@ -456,5 +462,77 @@ func TestImageDeleteOnlyWhatItPulled(t *testing.T) {
 		if n := f.called("DeleteImage"); n != 1 {
 			t.Fatalf("destroy %d: %d deletions: %v", i+1, n, f.calls)
 		}
+	}
+}
+
+// A foreign machine that appears between the existence check and the create,
+// in the very second the create began, looks as new as the create's own. The
+// runtime refusing the name is what tells it apart: it is never deleted.
+func TestMachineCreateRaceSameSecondLeavesForeign(t *testing.T) {
+	f := newFakeRuntime()
+	racing := &racingMachines{fakeRuntime: f, created: time.Now().UTC().Format(time.RFC3339)}
+	resp := machineHarness(t, racing).create(context.Background(), machinePlan(nil))
+	mustHaveError(t, resp.Diagnostics, "already exists")
+	if f.machines["dev"] == nil || f.called("DeleteMachine") != 0 {
+		t.Fatalf("foreign machine was deleted: %v", f.calls)
+	}
+	if len(resp.Diagnostics.Warnings()) == 0 || !removed(resp.State) {
+		t.Errorf("no warning, or state recorded: %v", resp.Diagnostics)
+	}
+}
+
+// What a Read finds in a state without identity is adopted, with a warning
+// the first time only: the identity is recorded then.
+func TestReadWarnsOnceWhenAdoptingIdentity(t *testing.T) {
+	f := newFakeRuntime()
+	f.addContainer("web", map[string]string{uuidLabel: "uuid-1"})
+	f.addMachine("dev", "2026-01-01T00:00:00Z", "dev-aaaaaa")
+	f.addImage("docker.io/library/busybox:1.37", "sha256:abc")
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		h        *harness
+		imported obj
+	}{
+		"container": {containerHarness(t, f), obj{"id": str("web")}},
+		"machine":   {machineHarness(t, f), obj{"id": str("dev")}},
+		"image":     {imageHarness(t, f), obj{"id": str("docker.io/library/busybox:1.37"), "name": str("busybox:1.37")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := tc.h.read(ctx, tc.imported)
+			mustNotHaveError(t, first.Diagnostics)
+			if removed(first.State) || len(first.Diagnostics.Warnings()) != 1 || !strings.Contains(first.Diagnostics.Warnings()[0].Summary(), "Adopting") {
+				t.Fatalf("first read: removed %t, warnings %v", removed(first.State), first.Diagnostics.Warnings())
+			}
+			// The state as written by the first read.
+			recorded := obj{"id": str(tc.h.stringIn(first.State, "id")), "name": str(tc.h.stringIn(first.State, "name"))}
+			for _, k := range map[string][]string{"container": {"resource_uuid"}, "machine": {"created", "container_id"}, "image": {"digest"}}[name] {
+				recorded[k] = str(tc.h.stringIn(first.State, k))
+			}
+			second := tc.h.read(ctx, recorded)
+			mustNotHaveError(t, second.Diagnostics)
+			if removed(second.State) || len(second.Diagnostics.Warnings()) != 0 {
+				t.Errorf("second read: removed %t, warnings %v", removed(second.State), second.Diagnostics.Warnings())
+			}
+		})
+	}
+}
+
+// A memory too large for int64 is refused, not wrapped into a small one.
+func TestMemoryOverflowRefused(t *testing.T) {
+	const huge = "17179869188G" // 2^64 + 4G bytes: wraps to 4G
+	var diags diag.Diagnostics
+	checkMachinePolicy(machineModel{
+		CPUs: types.Int64Value(2), Memory: types.StringValue(huge), HomeMount: types.StringValue("none"),
+	}, &diags)
+	mustHaveError(t, diags, "between 1G and 8G")
+	diags = nil
+	checkContainerPolicy(context.Background(), containerModel{
+		CPUs: types.Int64Value(2), Memory: types.StringValue(huge),
+		Mounts: types.ListNull(mountType), Ports: types.ListNull(portType), PublishSockets: types.ListNull(socketType),
+		CapAdd: types.SetNull(types.StringType), Labels: types.MapNull(types.StringType),
+	}, &diags)
+	mustHaveError(t, diags, "between 1M and 8G")
+	if _, err := client.ParseMemorySize(huge); err == nil {
+		t.Error("the client accepted it")
 	}
 }

@@ -104,6 +104,11 @@ func checkMemory(at path.Path, memory types.String, min int64, diags *diag.Diagn
 	}
 	b, ok := parseSize(memory.ValueString())
 	if !ok {
+		if sizePattern.MatchString(memory.ValueString()) { // too large for int64
+			diags.AddAttributeError(at, "Invalid memory", fmt.Sprintf(
+				"memory must be between %s and %s, not %s: this provider only creates guests of bounded size.",
+				formatSize(min), formatSize(maxMemoryBytes), memory.ValueString()))
+		}
 		return
 	}
 	if b < min || b > maxMemoryBytes {

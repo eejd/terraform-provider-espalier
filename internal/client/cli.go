@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
@@ -246,7 +247,11 @@ func ParseMemorySize(s string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("unexpected memory size %q: %w", s, err)
 	}
-	return n << map[string]uint{"": 0, "k": 10, "m": 20, "g": 30, "t": 40, "p": 50}[m[2]], nil
+	shift := map[string]uint{"": 0, "k": 10, "m": 20, "g": 30, "t": 40, "p": 50}[m[2]]
+	if n > math.MaxInt64>>shift {
+		return 0, fmt.Errorf("memory size %q is too large", s)
+	}
+	return n << shift, nil
 }
 
 // json runs the CLI and decodes its standard output into v.
