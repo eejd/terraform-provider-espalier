@@ -4,11 +4,14 @@ page_title: "espalier_container Resource - espalier"
 subcategory: ""
 description: |-
   A container of the container runtime (container create), each a lightweight VM. Changing any argument except running replaces the container. Its addresses may change whenever it restarts.
+  This fork only creates bounded, private containers: cpus (at most 4) and memory (at most 8G) are required; ports are published on loopback only; and bind mounts, ssh, publish_sockets and cap_add are rejected. It never adopts a container that exists already: creating one under a name in use fails, and a container is only deleted if it still carries the resource_uuid label the provider stamped on it (an imported one, if it has none, by its name). Importing is the explicit way to adopt a container.
 ---
 
 # espalier_container (Resource)
 
 A container of the container runtime (`container create`), each a lightweight VM. Changing any argument except `running` replaces the container. Its addresses may change whenever it restarts.
+
+This fork only creates bounded, private containers: `cpus` (at most 4) and `memory` (at most 8G) are required; `ports` are published on loopback only; and bind mounts, `ssh`, `publish_sockets` and `cap_add` are rejected. It never adopts a container that exists already: creating one under a name in use fails, and a container is only deleted if it still carries the `resource_uuid` label the provider stamped on it (an imported one, if it has none, by its name). Importing is the explicit way to adopt a container.
 
 ## Example Usage
 
@@ -33,13 +36,12 @@ resource "espalier_container" "web" {
   cpus   = 1
   memory = "256M"
   env    = { NGINX_ENTRYPOINT_QUIET_LOGS = "1" }
-  labels = { owner = "terraform" }
+  labels = { team = "web" }
 
   networks = [
     { network = espalier_network.apps.name, aliases = ["web.apps.test"] },
   ]
   mounts = [
-    { type = "bind", source = "/Users/me/site", target = "/usr/share/nginx/html", read_only = true },
     { type = "volume", source = espalier_volume.cache.name, target = "/var/cache/nginx" },
     { type = "tmpfs", target = "/tmp" },
   ]
@@ -59,6 +61,8 @@ output "web_ipv4" {
 resource "espalier_container" "worker" {
   name      = "worker"
   image     = "localhost:5000/worker:1.0"
+  cpus      = 2
+  memory    = "1G"
   scheme    = "http"
   platform  = "linux/amd64"
   rosetta   = true
@@ -82,26 +86,26 @@ resource "espalier_container" "worker" {
 
 ### Required
 
+- `cpus` (Number) Number of CPUs, from 1 to 4. Required: this fork only creates bounded containers.
 - `image` (String) Image reference, resolved like `espalier_image`'s `name`. The runtime pulls it if it is missing; use `espalier_image` to control pulling and pin versions.
+- `memory` (String) Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`, at most `8G`. Required: this fork only creates bounded containers.
 - `name` (String) Name of the container, also its hostname.
 
 ### Optional
 
-- `cap_add` (Set of String) Linux capabilities to add, e.g. `CAP_NET_ADMIN`, or `ALL`.
+- `cap_add` (Set of String) Linux capabilities to add. Not allowed: this provider never adds capabilities.
 - `cap_drop` (Set of String) Linux capabilities to drop, e.g. `CAP_MKNOD`, or `ALL`.
 - `command` (List of String) Arguments to the entrypoint, like Docker's `CMD` and Kubernetes' `args`; for an image without an entrypoint, the whole process. Defaults to the image's command.
-- `cpus` (Number) Number of CPUs. Defaults to the runtime's `container.cpus` property.
 - `dns` (Attributes) Resolver configuration. The runtime's defaults apply to whatever is not set. (see [below for nested schema](#nestedatt--dns))
 - `entrypoint` (List of String) Executable and leading arguments that replace the image's entrypoint; the image's command is then dropped too, as with Docker. Defaults to the image's entrypoint (null if it has none).
-- `env` (Map of String) Environment variables, on top of the image's environment.
+- `env` (Map of String, Sensitive) Environment variables, on top of the image's environment. Their values are sensitive and never shown in errors or logs.
 - `init` (Boolean) Run an init process that forwards signals and reaps zombies. Defaults to `false`.
 - `init_image` (String) Image of the VM's init system, instead of the runtime's `vminit` image. Not reported, like `kernel`.
 - `kernel` (String) Absolute host path of a custom kernel for the container's VM. Defaults to the runtime's kernel (see `espalier_system`). The runtime does not report it, so a change outside Terraform is not noticed, and import does not recover it.
 - `kernel_args` (List of String) Arguments appended to the kernel command line, e.g. `["quiet"]`. Not reported, like `kernel`.
-- `labels` (Map of String) Labels attached to the container.
+- `labels` (Map of String) Labels attached to the container. `owner` and `espalier.resource-uuid` are set by the provider to tell the containers it created from others, and cannot be configured.
 - `masked_paths` (List of String) **Experimental in the runtime.** Absolute paths in the container to hide, in addition to the runtime's defaults (`/proc/kcore`, `/sys/firmware` and others). An element `NONE` drops the defaults and the paths before it, e.g. `["NONE"]` for none at all.
-- `memory` (String) Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`. Defaults to the runtime's `container.memory` property.
-- `mounts` (Attributes List) Filesystems to mount. (see [below for nested schema](#nestedatt--mounts))
+- `mounts` (Attributes List) Filesystems to mount. Of the types, `bind` is not allowed: this provider never shares host directories with a container. (see [below for nested schema](#nestedatt--mounts))
 - `networks` (Attributes List) Networks to attach, in order; the first is the primary one. Defaults to the runtime's `default` network. (see [below for nested schema](#nestedatt--networks))
 - `no_dns` (Boolean) Leave the container without any DNS configuration (`--no-dns`). Conflicts with `dns`. Without either, the runtime configures its own resolver. Defaults to `false`.
 - `platform` (String) Platform of a multi-platform image (`os/arch[/variant]`, e.g. `linux/amd64`, which runs with Rosetta). Defaults to the host's. The runtime records the variant: `linux/arm64` and `linux/arm64/v8` are the same.
@@ -125,6 +129,7 @@ resource "espalier_container" "worker" {
 
 - `addresses` (Attributes List) Addresses of the running container, one per network. Empty while it is stopped; they may change when it restarts. (see [below for nested schema](#nestedatt--addresses))
 - `id` (String) The container's name.
+- `resource_uuid` (String) Identifies this resource's container: the provider stamps it, with `owner=espalier-hive`, as the label `espalier.resource-uuid` when it creates the container, and only deletes or changes a container that still has it. Null for an imported container that has no such label.
 - `state` (String) State as the runtime reports it, e.g. `running` or `stopped`.
 
 <a id="nestedatt--dns"></a>
@@ -172,11 +177,11 @@ Optional:
 Required:
 
 - `container_port` (Number) Container port.
+- `host_ip` (String) Host address to listen on: `127.0.0.1` or `::1`. Required, as this provider publishes ports on loopback only, never on all addresses.
 - `host_port` (Number) Host port.
 
 Optional:
 
-- `host_ip` (String) Host address to listen on. Defaults to `0.0.0.0`, all IPv4 addresses.
 - `protocol` (String) `tcp` or `udp`. Defaults to `tcp`.
 
 

@@ -3,25 +3,27 @@
 page_title: "espalier_machine Resource - espalier"
 subcategory: ""
 description: |-
-  A container machine (container machine create): a long-lived Linux VM made from an image, with an account for a host user and their home directory mounted. Changing the image, platform or account replaces it; the settings (cpus, memory, home_mount, virtualization, kernel) change in place and restart a running machine. A new machine is created with its settings and boots only if running.
+  A container machine (container machine create): a long-lived Linux VM made from an image, with an account for a host user, whose home directory is not mounted (home_mount). Changing the image, platform or account replaces it; the settings (cpus, memory, home_mount, virtualization, kernel) change in place and restart a running machine. A new machine is created with its settings and boots only if running.
+  This fork only creates bounded machines that do not share the host's home directory: cpus (at most 4), memory (1G to 8G) and home_mount (none) are required, and nested virtualization is not allowed. It never adopts a machine that exists already: creating one under a name in use fails. A machine has no labels, so its identity is container_id and created, recorded when it is created; it is only deleted or changed while they still match. Importing is the explicit way to adopt a machine.
 ---
 
 # espalier_machine (Resource)
 
-A container machine (`container machine create`): a long-lived Linux VM made from an image, with an account for a host user and their home directory mounted. Changing the image, platform or account replaces it; the settings (`cpus`, `memory`, `home_mount`, `virtualization`, `kernel`) change in place and restart a running machine. A new machine is created with its settings and boots only if `running`.
+A container machine (`container machine create`): a long-lived Linux VM made from an image, with an account for a host user, whose home directory is not mounted (`home_mount`). Changing the image, platform or account replaces it; the settings (`cpus`, `memory`, `home_mount`, `virtualization`, `kernel`) change in place and restart a running machine. A new machine is created with its settings and boots only if `running`.
+
+This fork only creates bounded machines that do not share the host's home directory: `cpus` (at most 4), `memory` (1G to 8G) and `home_mount` (`none`) are required, and nested `virtualization` is not allowed. It never adopts a machine that exists already: creating one under a name in use fails. A machine has no labels, so its identity is `container_id` and `created`, recorded when it is created; it is only deleted or changed while they still match. Importing is the explicit way to adopt a machine.
 
 ## Example Usage
 
 ```terraform
-# A development VM with your account and a read-only view of your home
-# directory, made the default for `container machine run`.
+# A development VM that does not share your home directory: home_mount must
+# be set, and be "none".
 resource "espalier_machine" "dev" {
   name       = "dev"
   image      = "ubuntu:24.04"
-  default    = true
   cpus       = 4
   memory     = "8G"
-  home_mount = "ro"
+  home_mount = "none"
 }
 
 output "dev_ip" {
@@ -34,27 +36,29 @@ output "dev_ip" {
 
 ### Required
 
+- `cpus` (Number) Number of CPUs, from 1 to 4. Required: this fork only creates bounded machines.
+- `home_mount` (String) How the host user's home directory is mounted. Required, and only `none` is allowed: the runtime's default, `rw`, would give the machine write access to the host user's whole home directory, so this fork makes the choice explicit and refuses the others.
 - `image` (String) Image reference, resolved like `espalier_image`'s `name`; pulled if missing.
+- `memory` (String) Memory, from `1G` to `8G`, with an optional `K`, `M`, `G`, `T` or `P` suffix. Required: this fork only creates bounded machines.
 - `name` (String) Name of the machine.
 
 ### Optional
 
-- `cpus` (Number) Number of CPUs. Defaults to the runtime's.
-- `default` (Boolean) Whether this is the default machine, which `container machine` commands use without `--name`. Set to `true` to make it the default; to change the default, set it on another machine (`false` cannot be set).
 - `gid` (Number) Account group ID. Defaults to the host user's.
 - `home` (String) Home directory of the account. Defaults to `/home/<user>`.
-- `home_mount` (String) How the host user's home directory is mounted: `rw`, `ro` or `none`. Defaults to `rw`.
 - `kernel` (String) Absolute path of a custom kernel. The runtime does not report it, so changes made outside Terraform go unnoticed; removing it replaces the machine, as it cannot be reset.
-- `memory` (String) Memory, at least `1G`, with an optional `K`, `M`, `G`, `T` or `P` suffix. Defaults to half the host's.
 - `platform` (String) Platform of a multi-platform image (`os/arch[/variant]`). Defaults to `linux/arm64`.
 - `running` (Boolean) Whether the machine should run. Changes start or stop it in place; a machine stopped outside Terraform is started again. Defaults to `true`.
 - `scheme` (String) Registry scheme, `http` or `https`, for pulling the image. Defaults to `https`. Only used when pulling: not recorded, and changing it does nothing.
 - `uid` (Number) Account user ID. Defaults to the host user's.
 - `user` (String) Account name in the machine. Defaults to the host user's.
-- `virtualization` (Boolean) Enable nested virtualization (Apple M3 or later, a kernel with KVM). The runtime does not report it, so changes made outside Terraform go unnoticed.
+- `virtualization` (Boolean) Nested virtualization. Only `false` is allowed; leave it out to keep it off.
 
 ### Read-Only
 
+- `container_id` (String) Identifier of the machine's own container, e.g. `dev-b5a446`, which a machine of the same name created later does not share.
+- `created` (String) When the machine was created, as the runtime reports it.
+- `default` (Boolean) Whether this is the default machine, which `container machine` commands use without `--name`. Only reported: this provider never changes the default machine, though the runtime makes the first machine on a host its default.
 - `digest` (String) Digest of the image.
 - `disk_size` (Number) Disk space the machine uses, in bytes.
 - `id` (String) The machine's name.

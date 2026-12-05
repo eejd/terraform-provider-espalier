@@ -11,16 +11,15 @@ import (
 // VM made from an image, with an account for a host user, and its initial
 // settings.
 type MachineSpec struct {
-	Name       string
-	Image      string
-	Platform   string // e.g. "linux/arm64"; empty for the runtime's default
-	User       string // account name; empty for the host user's
-	UID, GID   *int64 // nil for the host user's
-	Home       string // empty for /home/<user>
-	Scheme     string // registry scheme for pulling the image; not recorded
-	SetDefault bool   // make it the default machine
-	Settings   MachineSettings
-	Boot       bool // start it once created
+	Name     string
+	Image    string
+	Platform string // e.g. "linux/arm64"; empty for the runtime's default
+	User     string // account name; empty for the host user's
+	UID, GID *int64 // nil for the host user's
+	Home     string // empty for /home/<user>
+	Scheme   string // registry scheme for pulling the image; not recorded
+	Settings MachineSettings
+	Boot     bool // start it once created
 }
 
 // MachineSettings can change after creation; they take effect when the
@@ -34,9 +33,13 @@ type MachineSettings struct {
 }
 
 // Machine is a container machine as the runtime reports it.
-// Virtualization and Kernel are not reported.
+// Virtualization and Kernel are not reported. ContainerID and Created
+// identify the machine itself, not its name: a machine deleted and created
+// again under the same name has others.
 type Machine struct {
 	Name        string
+	ContainerID string
+	Created     string // RFC 3339, as the runtime reports it
 	Image       string
 	Digest      string
 	Platform    string
@@ -55,8 +58,10 @@ type Machine struct {
 // machineJSON is the output of `container machine inspect` (container
 // 1.7.1); `machine list` has only a summary, but the default flag.
 type machineJSON struct {
-	ID    string `json:"id"`
-	Image struct {
+	ID          string `json:"id"`
+	ContainerID string `json:"containerId"`
+	CreatedDate string `json:"createdDate"`
+	Image       struct {
 		Reference  string `json:"reference"`
 		Descriptor struct {
 			Digest string `json:"digest"`
@@ -94,9 +99,6 @@ func (c CLI) CreateMachine(ctx context.Context, spec MachineSpec) error {
 	}
 	if spec.GID != nil {
 		args = append(args, "--gid", strconv.FormatInt(*spec.GID, 10))
-	}
-	if spec.SetDefault {
-		args = append(args, "--set-default")
 	}
 	st := spec.Settings
 	if st.CPUs != 0 {
@@ -151,11 +153,6 @@ func (c CLI) StopMachine(ctx context.Context, name string) error {
 	return err
 }
 
-func (c CLI) SetDefaultMachine(ctx context.Context, name string) error {
-	_, err := c.Run(ctx, "machine", "set-default", name)
-	return err
-}
-
 // Machine returns the named machine, or nil if it does not exist.
 func (c CLI) Machine(ctx context.Context, name string) (*Machine, error) {
 	list, err := c.machineList(ctx)
@@ -206,6 +203,8 @@ func (c CLI) inspectMachine(ctx context.Context, summary machineSummaryJSON) (Ma
 	j := inspected[0]
 	return Machine{
 		Name:        j.ID,
+		ContainerID: j.ContainerID,
+		Created:     j.CreatedDate,
 		Image:       j.Image.Reference,
 		Digest:      j.Image.Descriptor.Digest,
 		Platform:    j.Platform.String(),

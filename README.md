@@ -11,6 +11,14 @@ and local Kubernetes clusters declaratively.
 
 espalier is not affiliated with or endorsed by Apple Inc.
 
+## Eddie-qualified fork
+
+This branch is a hardened soft fork for one use: an operator-attended, local, transient Linux
+guest. It only qualifies `espalier_image`, `espalier_container` and `espalier_machine`, and is
+stricter than upstream: bounded CPUs and memory, no host-home/bind/socket/SSH-agent sharing,
+loopback-only ports, an explicit `home_mount = "none"`, no adoption of objects that exist already,
+and deletion only of what the provider created. See [docs/eddie-qualification.md](docs/eddie-qualification.md).
+
 ## Status
 
 Available today:
@@ -24,9 +32,9 @@ Available today:
 | Data source | `espalier_image` | Image already in the runtime: digest, platforms |
 | Resource | `espalier_image_build` | Image built from a Dockerfile: tags, build args, target, platforms, labels, secrets from host env/files, SSH agent; rebuilt in place on context changes (hashed, honouring `.dockerignore`), `triggers` or tag drift; the builder is stopped afterwards unless the provider's `builder.keep_running` is set |
 | Resource | `espalier_image_tag` | Another name for a local image, re-tagged if it drifts from its source; import by `source,target` |
-| Resource | `espalier_container` | Image, entrypoint and command (arguments, as in Docker), env, workdir, CPUs, memory, labels; networks (MAC, MTU, aliases), bind/volume/tmpfs mounts, published ports, capabilities; platform, user, read-only root, DNS, init, terminal (TTY), Rosetta, SSH agent, `/dev/shm`, ulimits, published sockets, `http` registries; VM: custom kernel and arguments, init image, runtime handler, nested virtualization, read-only/masked paths (experimental); running state, addresses; import by name |
+| Resource | `espalier_container` | Image, entrypoint and command (arguments, as in Docker), env (sensitive), workdir, CPUs and memory (required, bounded), labels; networks (MAC, MTU, aliases), volume/tmpfs mounts, loopback-only published ports, dropped capabilities; platform, user, read-only root, DNS, init, terminal (TTY), Rosetta, `/dev/shm`, ulimits, `http` registries; bind mounts, SSH agent, published sockets and added capabilities are rejected; VM: custom kernel and arguments, init image, runtime handler, nested virtualization, read-only/masked paths (experimental); running state, addresses; import by name |
 | Data source | `espalier_container` | Existing container, as the resource describes it |
-| Resource | `espalier_machine` | Container machine (long-lived dev VM): image, platform, account, CPUs, memory, home mount, nested virtualization, kernel, default machine, running state; settings change in place; import by name |
+| Resource | `espalier_machine` | Container machine (long-lived dev VM): image, platform, account, CPUs and memory (required, bounded), home mount (required, `none`), kernel, running state; settings change in place; import by name |
 | Resource | `espalier_cluster` | Local Kubernetes cluster (experimental in the runtime): node image, control-plane size, worker groups, CNI or none; kubeconfig and admin credentials for the `kubernetes`/`helm` providers, never touching `~/.kube/config`; create timeout that cleans up; replaced when degraded (e.g. after a runtime restart); import by name |
 | Data sources | `espalier_network`, `espalier_volume`, `espalier_machine` | One existing object by name, as its resource describes it |
 | Data sources | `espalier_networks`, `espalier_volumes`, `espalier_containers`, `espalier_images`, `espalier_machines` | Everything of one kind, sorted by name; filter by labels (networks, volumes, containers) |

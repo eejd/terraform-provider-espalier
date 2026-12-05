@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
@@ -102,7 +103,7 @@ func attachmentAttributes() map[string]schema.Attribute {
 			}},
 		},
 		"mounts": schema.ListNestedAttribute{
-			MarkdownDescription: "Filesystems to mount.",
+			MarkdownDescription: "Filesystems to mount. Of the types, `bind` is not allowed: this provider never shares host directories with a container.",
 			Optional:            true,
 			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"type": schema.StringAttribute{
@@ -132,10 +133,9 @@ func attachmentAttributes() map[string]schema.Attribute {
 			Optional:            true,
 			NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"host_ip": schema.StringAttribute{
-					MarkdownDescription: "Host address to listen on. Defaults to `0.0.0.0`, all IPv4 addresses.",
-					Optional:            true,
-					Computed:            true,
-					Default:             stringdefault.StaticString("0.0.0.0"),
+					MarkdownDescription: "Host address to listen on: `127.0.0.1` or `::1`. Required, as this provider " +
+						"publishes ports on loopback only, never on all addresses.",
+					Required: true,
 				},
 				"host_port":      schema.Int64Attribute{MarkdownDescription: "Host port.", Required: true, Validators: port},
 				"container_port": schema.Int64Attribute{MarkdownDescription: "Container port.", Required: true, Validators: port},
@@ -149,7 +149,7 @@ func attachmentAttributes() map[string]schema.Attribute {
 			}},
 		},
 		"cap_add": schema.SetAttribute{
-			MarkdownDescription: "Linux capabilities to add, e.g. `CAP_NET_ADMIN`, or `ALL`.",
+			MarkdownDescription: "Linux capabilities to add. Not allowed: this provider never adds capabilities.",
 			ElementType:         types.StringType,
 			Optional:            true,
 			Validators:          capability,
@@ -171,17 +171,25 @@ func validateMounts(ctx context.Context, mounts types.List, diags *diag.Diagnost
 	var ms []mountModel
 	diags.Append(mounts.ElementsAs(ctx, &ms, false)...)
 	for _, m := range ms {
-		if m.Type.IsUnknown() || m.Source.IsUnknown() {
+		if m.Type.IsUnknown() {
 			continue
 		}
 		at := path.Root("mounts")
+		if m.Type.ValueString() == client.MountBind {
+			diags.AddAttributeError(at, "Bind mounts are not allowed",
+				"This provider never shares a host directory with a container ("+m.Target.ValueString()+"); use a volume or tmpfs mount.")
+			continue
+		}
+		if m.Source.IsUnknown() {
+			continue
+		}
 		switch typ, src := m.Type.ValueString(), m.Source.ValueString(); {
+		case typ == client.MountVolume && strings.ContainsAny(src, "/\\"):
+			diags.AddAttributeError(at, "Invalid mount", "A volume mount's source is a volume name, not the path "+src+".")
 		case typ == client.MountTmpfs && !m.Source.IsNull():
 			diags.AddAttributeError(at, "Invalid mount", "A tmpfs mount ("+m.Target.ValueString()+") takes no source.")
 		case typ != client.MountTmpfs && src == "":
 			diags.AddAttributeError(at, "Invalid mount", "A "+typ+" mount ("+m.Target.ValueString()+") needs a source.")
-		case typ == client.MountBind && src[0] != '/':
-			diags.AddAttributeError(at, "Invalid mount", "A bind mount's source must be an absolute host path, not "+src+".")
 		}
 	}
 }

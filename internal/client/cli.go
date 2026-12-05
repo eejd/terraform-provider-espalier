@@ -17,15 +17,42 @@ import (
 // standard output. A non-zero exit is returned as an *ExitError.
 type Runner func(ctx context.Context, args ...string) ([]byte, error)
 
-// ExitError is a CLI invocation that ran but failed.
+// ExitError is a CLI invocation that ran but failed. Its text is safe to
+// show: secret-bearing arguments, the process of a created container and the
+// secret values the CLI may have echoed on standard error are redacted (see
+// RedactArgs and RedactText). The fields are for inspection in code only.
 type ExitError struct {
 	Args   []string
 	Code   int
 	Stderr string
+
+	// secrets are further values to scrub from Stderr, e.g. those passed in
+	// the environment (WithEnv).
+	secrets []string
+	// shown is how many leading Args may be shown; 0 shows them all.
+	// CreateContainer sets it, to keep the process's command line out.
+	shown int
 }
 
 func (e *ExitError) Error() string {
-	return fmt.Sprintf("container %s: exit %d: %s", strings.Join(e.Args, " "), e.Code, e.Stderr)
+	args := e.Args
+	secrets := append(SecretValues(e.Args), e.secrets...)
+	if e.shown > 0 && e.shown < len(args) {
+		secrets = append(secrets, args[e.shown:]...)
+		args = append(append([]string(nil), args[:e.shown]...), Redacted)
+	}
+	return fmt.Sprintf("container %s: exit %d: %s",
+		strings.Join(RedactArgs(args), " "), e.Code, RedactText(e.Stderr, secrets...))
+}
+
+// showOnly limits the arguments an ExitError in err shows to the first n; the
+// rest is the process of a container, which may carry secrets.
+func showOnly(err error, n int) error {
+	var exit *ExitError
+	if errors.As(err, &exit) {
+		exit.shown = n
+	}
+	return err
 }
 
 type envKey struct{}
@@ -50,7 +77,15 @@ func ExecRunner(path string) Runner {
 		err := cmd.Run()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return stdout.Bytes(), &ExitError{Args: args, Code: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+			e := &ExitError{Args: args, Code: exit.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+			if env, ok := ctx.Value(envKey{}).([]string); ok {
+				for _, kv := range env {
+					if _, v, ok := strings.Cut(kv, "="); ok {
+						e.secrets = append(e.secrets, v)
+					}
+				}
+			}
+			return stdout.Bytes(), e
 		}
 		return stdout.Bytes(), err
 	}
@@ -221,7 +256,7 @@ func (c CLI) json(ctx context.Context, v any, args ...string) error {
 		return err
 	}
 	if err := json.Unmarshal(out, v); err != nil {
-		return fmt.Errorf("container %s: decoding output: %w", strings.Join(args, " "), err)
+		return fmt.Errorf("container %s: decoding output: %w", strings.Join(RedactArgs(args), " "), err)
 	}
 	return nil
 }

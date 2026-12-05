@@ -36,6 +36,8 @@ resource "espalier_volume" "test" {
 resource "espalier_container" "test" {
   name    = "espalier-test-list"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   labels  = local.labels
   running = false
 }

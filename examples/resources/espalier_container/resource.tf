@@ -18,13 +18,12 @@ resource "espalier_container" "web" {
   cpus   = 1
   memory = "256M"
   env    = { NGINX_ENTRYPOINT_QUIET_LOGS = "1" }
-  labels = { owner = "terraform" }
+  labels = { team = "web" }
 
   networks = [
     { network = espalier_network.apps.name, aliases = ["web.apps.test"] },
   ]
   mounts = [
-    { type = "bind", source = "/Users/me/site", target = "/usr/share/nginx/html", read_only = true },
     { type = "volume", source = espalier_volume.cache.name, target = "/var/cache/nginx" },
     { type = "tmpfs", target = "/tmp" },
   ]
@@ -44,6 +43,8 @@ output "web_ipv4" {
 resource "espalier_container" "worker" {
   name      = "worker"
   image     = "localhost:5000/worker:1.0"
+  cpus      = 2
+  memory    = "1G"
   scheme    = "http"
   platform  = "linux/amd64"
   rosetta   = true

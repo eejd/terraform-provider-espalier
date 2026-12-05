@@ -1,12 +1,11 @@
-# A development VM with your account and a read-only view of your home
-# directory, made the default for `container machine run`.
+# A development VM that does not share your home directory: home_mount must
+# be set, and be "none".
 resource "espalier_machine" "dev" {
   name       = "dev"
   image      = "ubuntu:24.04"
-  default    = true
   cpus       = 4
   memory     = "8G"
-  home_mount = "ro"
+  home_mount = "none"
 }
 
 output "dev_ip" {

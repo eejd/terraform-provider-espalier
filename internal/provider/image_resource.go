@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -46,7 +48,9 @@ func (r *imageResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An image pulled into the container runtime (`container image pull`). " +
 			"An image removed outside Terraform is pulled again. A tag that moves upstream is not followed: " +
-			"pin a digest (`name@sha256:…`) or change `name` to pull a new version.",
+			"pin a digest (`name@sha256:…`) or change `name` to pull a new version.\n\n" +
+			"This fork never adopts an image: creating one that is on the host already fails, and an image is only " +
+			"deleted while it still has the `digest` it was pulled with. Importing is the explicit way to adopt an image.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Fully qualified reference the runtime stores the image under, " +
@@ -99,13 +103,26 @@ func (r *imageResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	spec := client.ImageSpec{Reference: plan.Name.ValueString(), Platform: plan.Platform.ValueString(), Scheme: plan.Scheme.ValueString()}
+	existing, err := r.client.Image(ctx, spec.Reference)
+	if err != nil {
+		resp.Diagnostics.AddError("Reading image failed", err.Error())
+		return
+	}
+	if existing != nil {
+		resp.Diagnostics.AddError("Image already exists", fmt.Sprintf(
+			"The image %s is on this host already and is not managed by Terraform. This provider never adopts one: "+
+				"import it explicitly with `terraform import`, or remove it from the host.", existing.Name))
+		return
+	}
 	if err := r.client.PullImage(ctx, spec); err != nil {
 		resp.Diagnostics.AddError("Pulling image failed", err.Error())
+		r.discard(ctx, spec.Reference, &resp.Diagnostics)
 		return
 	}
 	img, err := r.client.Image(ctx, spec.Reference)
 	if err != nil {
 		resp.Diagnostics.AddError("Reading image failed", err.Error())
+		r.discard(ctx, spec.Reference, &resp.Diagnostics)
 		return
 	}
 	if img == nil {
@@ -115,6 +132,22 @@ func (r *imageResource) Create(ctx context.Context, req resource.CreateRequest, 
 	plan.ID = types.StringValue(img.Name)
 	plan.Digest = types.StringValue(img.Digest)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// discard removes the image a failed pull may have left. The image was not
+// on the host when the create began, so one of the name now is the pull's.
+// It does not stop at the cancellation of ctx.
+func (r *imageResource) discard(ctx context.Context, reference string, diags *diag.Diagnostics) {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	img, err := r.client.Image(ctx, reference)
+	if err == nil && img != nil {
+		err = r.client.DeleteImage(ctx, img.Name)
+	}
+	if err != nil {
+		diags.AddWarning("Cleaning up image failed", fmt.Sprintf(
+			"The failed pull may have left the image %s; remove it with `container image delete`: %s", reference, err))
+	}
 }
 
 func (r *imageResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -130,6 +163,13 @@ func (r *imageResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 	if img == nil {
 		resp.State.RemoveResource(ctx) // removed outside Terraform: pull again
+		return
+	}
+	if !sameImage(img, state) {
+		resp.Diagnostics.AddWarning("Image replaced outside Terraform", fmt.Sprintf(
+			"The image %s is on this host, but not the one pulled for this resource (digest %s, now %s). "+
+				"It is left alone; this resource's image is treated as gone.", img.Name, state.Digest.ValueString(), img.Digest))
+		resp.State.RemoveResource(ctx)
 		return
 	}
 	state.ID = types.StringValue(img.Name)
@@ -162,6 +202,13 @@ func (r *imageResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	if img == nil {
 		return // already gone
 	}
+	if !sameImage(img, state) {
+		resp.Diagnostics.AddError("Refusing to delete an image this resource did not pull", fmt.Sprintf(
+			"The image %s is on this host, but not the one pulled for this resource (digest %s, now %s). "+
+				"It was left alone. If the resource is gone, remove it from state with `terraform state rm`.",
+			img.Name, state.Digest.ValueString(), img.Digest))
+		return
+	}
 	if err := r.client.DeleteImage(ctx, img.Name); err != nil {
 		resp.Diagnostics.AddError("Deleting image failed", err.Error())
 	}
@@ -172,4 +219,10 @@ func (r *imageResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 func (r *imageResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
+}
+
+// sameImage reports whether img is the image of a resource with this digest
+// in state. A resource without one, imported explicitly, matches by name.
+func sameImage(img *client.Image, state imageModel) bool {
+	return state.Digest.IsNull() || state.Digest.IsUnknown() || state.Digest.ValueString() == "" || state.Digest.ValueString() == img.Digest
 }

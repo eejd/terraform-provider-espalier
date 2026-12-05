@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/user"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -150,19 +151,31 @@ data "espalier_machines" "all" {
 func TestAccMachineInvalid(t *testing.T) {
 	var steps []resource.TestStep
 	for extra, msg := range map[string]string{
-		`memory = "512M"`:    "at least 1G",
-		`cpus = 0`:           "at least 1",
-		`default = false`:    `must be "true"`,
-		`home_mount = "yes"`: "value must be one of",
-		`kernel = "vmlinux"`: "absolute path",
+		`memory = "512M"`:       "between 1G and 8G",
+		`memory = "16G"`:        "between 1G and 8G",
+		`cpus = 0`:              "between 1 and 4",
+		`cpus = 8`:              "between 1 and 4",
+		`default = true`:        "default",
+		`virtualization = true`: "Nested virtualization",
+		`kernel = "vmlinux"`:    "absolute path",
 	} {
+		// Each overrides one argument of a valid machine.
+		args := map[string]string{"cpus": "1", "memory": `"1G"`}
+		key, _, _ := strings.Cut(extra, " ")
+		if _, ok := args[key]; ok {
+			args[key] = strings.TrimSpace(extra[strings.Index(extra, "=")+1:])
+			extra = ""
+		}
 		steps = append(steps, resource.TestStep{
 			Config: fmt.Sprintf(`
 resource "espalier_machine" "test" {
-  name  = "espalier-test-invalid"
-  image = "alpine:3.22"
+  name       = "espalier-test-invalid"
+  image      = "alpine:3.22"
+  cpus       = %s
+  memory     = %s
+  home_mount = "none"
   %s
-}`, extra),
+}`, args["cpus"], args["memory"], extra),
 			PlanOnly:    true,
 			ExpectError: regexp.MustCompile(msg),
 		})
@@ -193,15 +206,13 @@ func TestAccMachineCreatedStopped(t *testing.T) {
 	})
 }
 
-func defaultMachinesConfig(cpus int, makeDefault bool) string {
-	def := ""
-	if makeDefault {
-		def = "default = true"
-	}
+func defaultMachinesConfig(cpus int) string {
 	return fmt.Sprintf(`
 resource "espalier_machine" "first" {
   name       = "%[1]s-1"
   image      = "alpine:3.22"
+  cpus       = 1
+  memory     = "1G"
   home_mount = "none"
   running    = false
 }
@@ -213,19 +224,19 @@ resource "espalier_machine" "second" {
   cpus       = %[2]d
   memory     = "1G"
   running    = false
-  %[3]s
 
   depends_on = [espalier_machine.first]
 }
 
 data "espalier_machines" "all" {
   depends_on = [espalier_machine.first, espalier_machine.second]
-}`, testMachine, cpus, def)
+}`, testMachine, cpus)
 }
 
-// Becoming the default machine, and a settings change of a stopped machine:
-// both in place, and the machine stays stopped.
-func TestAccMachineDefaultAndStoppedSettings(t *testing.T) {
+// A settings change of a stopped machine is in place, and the machine stays
+// stopped. The provider never changes the default machine: the runtime makes
+// the first machine on a host its default, and that stays so.
+func TestAccMachineStoppedSettings(t *testing.T) {
 	requireNoMachines(t)
 	second := "espalier_machine.second"
 	pulled := newImages(t, "alpine:3.22")
@@ -241,26 +252,20 @@ func TestAccMachineDefaultAndStoppedSettings(t *testing.T) {
 			return deleteImages(pulled)
 		},
 		Steps: []resource.TestStep{
-			// The first machine on a host becomes its default.
 			{
-				Config:            defaultMachinesConfig(1, false),
+				Config:            defaultMachinesConfig(1),
 				ConfigStateChecks: []statecheck.StateCheck{isDefault(0, true), isDefault(1, false)},
 			},
 			{
-				Config: defaultMachinesConfig(2, true),
+				Config: defaultMachinesConfig(2),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(second, plancheck.ResourceActionUpdate),
 				}},
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(second, tfjsonpath.New("default"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(second, tfjsonpath.New("default"), knownvalue.Bool(false)),
 					statecheck.ExpectKnownValue(second, tfjsonpath.New("cpus"), knownvalue.Int64Exact(2)),
 					statecheck.ExpectKnownValue(second, tfjsonpath.New("status"), knownvalue.StringExact("stopped")),
 				},
-			},
-			// The data source read before the change was applied; read again.
-			{
-				Config:            defaultMachinesConfig(2, true),
-				ConfigStateChecks: []statecheck.StateCheck{isDefault(0, false), isDefault(1, true)},
 			},
 		},
 	})

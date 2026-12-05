@@ -70,6 +70,7 @@ type containerModel struct {
 	Running        types.Bool   `tfsdk:"running"`
 	State          types.String `tfsdk:"state"`
 	Addresses      types.List   `tfsdk:"addresses"`
+	ResourceUUID   types.String `tfsdk:"resource_uuid"`
 }
 
 type addressModel struct {
@@ -110,7 +111,12 @@ func (r *containerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A container of the container runtime (`container create`), each a lightweight VM. " +
-			"Changing any argument except `running` replaces the container. Its addresses may change whenever it restarts.",
+			"Changing any argument except `running` replaces the container. Its addresses may change whenever it restarts.\n\n" +
+			"This fork only creates bounded, private containers: `cpus` (at most 4) and `memory` (at most 8G) are " +
+			"required; `ports` are published on loopback only; and bind mounts, `ssh`, `publish_sockets` and `cap_add` " +
+			"are rejected. It never adopts a container that exists already: creating one under a name in use fails, " +
+			"and a container is only deleted if it still carries the `resource_uuid` label the provider stamped on it " +
+			"(an imported one, if it has none, by its name). Importing is the explicit way to adopt a container.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				MarkdownDescription: "The container's name.",
@@ -151,10 +157,12 @@ func (r *containerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"env": schema.MapAttribute{
-				MarkdownDescription: "Environment variables, on top of the image's environment.",
-				ElementType:         types.StringType,
-				Optional:            true,
-				PlanModifiers:       replaceMap,
+				MarkdownDescription: "Environment variables, on top of the image's environment. Their values are " +
+					"sensitive and never shown in errors or logs.",
+				ElementType:   types.StringType,
+				Optional:      true,
+				Sensitive:     true,
+				PlanModifiers: replaceMap,
 			},
 			"workdir": schema.StringAttribute{
 				MarkdownDescription: "Working directory of the process. Defaults to the image's, else `/`.",
@@ -165,28 +173,24 @@ func (r *containerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"cpus": schema.Int64Attribute{
-				MarkdownDescription: "Number of CPUs. Defaults to the runtime's `container.cpus` property.",
-				Optional:            true,
-				Computed:            true,
-				PlanModifiers: []planmodifier.Int64{
-					int64planmodifier.RequiresReplaceIfConfigured(), int64planmodifier.UseStateForUnknown(),
-				},
+				MarkdownDescription: "Number of CPUs, from 1 to 4. Required: this fork only creates bounded containers.",
+				Required:            true,
+				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
 			},
 			"memory": schema.StringAttribute{
-				MarkdownDescription: "Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`. " +
-					"Defaults to the runtime's `container.memory` property.",
-				Optional:      true,
-				Computed:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}, // replaced in ModifyPlan
+				MarkdownDescription: "Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`, " +
+					"at most `8G`. Required: this fork only creates bounded containers.",
+				Required: true, // replaced in ModifyPlan
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(sizePattern, "must be a number of bytes with an optional K, M, G, T or P suffix"),
 				},
 			},
 			"labels": schema.MapAttribute{
-				MarkdownDescription: "Labels attached to the container.",
-				ElementType:         types.StringType,
-				Optional:            true,
-				PlanModifiers:       replaceMap,
+				MarkdownDescription: "Labels attached to the container. `owner` and `espalier.resource-uuid` are set by " +
+					"the provider to tell the containers it created from others, and cannot be configured.",
+				ElementType:   types.StringType,
+				Optional:      true,
+				PlanModifiers: replaceMap,
 			},
 			"running": schema.BoolAttribute{
 				MarkdownDescription: "Whether the container should run. Changes start or stop it in place; a container " +
@@ -198,6 +202,13 @@ func (r *containerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"state": schema.StringAttribute{
 				MarkdownDescription: "State as the runtime reports it, e.g. `running` or `stopped`.",
 				Computed:            true,
+			},
+			"resource_uuid": schema.StringAttribute{
+				MarkdownDescription: "Identifies this resource's container: the provider stamps it, with `owner=espalier-hive`, " +
+					"as the label `espalier.resource-uuid` when it creates the container, and only deletes or changes a " +
+					"container that still has it. Null for an imported container that has no such label.",
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"addresses": schema.ListNestedAttribute{
 				MarkdownDescription: "Addresses of the running container, one per network. Empty while it is stopped; " +
@@ -224,7 +235,7 @@ func (r *containerResource) ValidateConfig(ctx context.Context, req resource.Val
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	validateMounts(ctx, cfg.Mounts, &resp.Diagnostics)
+	checkContainerPolicy(ctx, cfg, &resp.Diagnostics)
 	validateOptions(ctx, cfg, &resp.Diagnostics)
 }
 
@@ -238,8 +249,25 @@ func (r *containerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// Values unknown when the configuration was validated are known now.
+	checkContainerPolicy(ctx, plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	name := plan.Name.ValueString()
+	existing, err := r.client.Container(ctx, name)
+	if err != nil {
+		resp.Diagnostics.AddError("Reading container failed", err.Error())
+		return
+	}
+	if existing != nil {
+		resp.Diagnostics.AddError("Container already exists", fmt.Sprintf(
+			"A container named %s exists already and is not managed by Terraform. This provider never adopts one: "+
+				"choose another name, or import it explicitly with `terraform import`.", name))
+		return
+	}
 	spec := client.ContainerSpec{
-		Name:    plan.Name.ValueString(),
+		Name:    name,
 		Image:   plan.Image.ValueString(),
 		Workdir: plan.Workdir.ValueString(), // "" when unknown: the default
 		CPUs:    plan.CPUs.ValueInt64(),
@@ -258,20 +286,54 @@ func (r *containerResource) Create(ctx context.Context, req resource.CreateReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	uuid := newUUID()
+	spec.Labels = stampLabels(spec.Labels, uuid)
+	plan.ResourceUUID = types.StringValue(uuid)
+
+	// From here on, what exists under the name may be what this create made,
+	// also if it fails or is cancelled: remove that, and nothing else.
 	if err := r.client.CreateContainer(ctx, spec); err != nil {
 		resp.Diagnostics.AddError("Creating container failed", err.Error())
+		r.discard(ctx, name, uuid, &resp.Diagnostics)
 		return
 	}
-	missing := func() {
-		resp.Diagnostics.AddError("Creating container failed", "container "+spec.Name+" not found after creation")
-	}
 	if plan.Running.ValueBool() {
-		if err := r.client.StartContainer(ctx, spec.Name); err != nil {
-			// Record the container, so Terraform taints it rather than losing it.
+		if err := r.client.StartContainer(ctx, name); err != nil {
 			resp.Diagnostics.AddError("Starting container failed", err.Error())
+			r.discard(ctx, name, uuid, &resp.Diagnostics)
+			return
 		}
 	}
-	r.read(ctx, spec.Name, plan, &resp.State, &resp.Diagnostics, missing)
+	r.read(ctx, name, plan, &resp.State, &resp.Diagnostics, func() {
+		resp.Diagnostics.AddError("Creating container failed", "container "+name+" not found after creation")
+	})
+	if resp.Diagnostics.HasError() {
+		r.discard(ctx, name, uuid, &resp.Diagnostics)
+		resp.State.RemoveResource(ctx)
+	}
+}
+
+// discard removes the container a failed create may have made, found by the
+// uuid it was stamped with. A container of the name without it is not ours,
+// and is left alone. It does not stop at the cancellation of ctx.
+func (r *containerResource) discard(ctx context.Context, name, uuid string, diags *diag.Diagnostics) {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	c, err := r.client.Container(ctx, name)
+	switch {
+	case err != nil:
+		diags.AddWarning("Cleaning up container failed", fmt.Sprintf(
+			"The failed create may have left container %s; looking it up failed: %s", name, err))
+	case c == nil:
+	case c.Labels[uuidLabel] != uuid:
+		diags.AddWarning("Container left in place", fmt.Sprintf(
+			"Container %s was not created by this operation, and was not removed.", name))
+	default:
+		if err := r.client.DeleteContainer(ctx, name); err != nil {
+			diags.AddWarning("Cleaning up container failed", fmt.Sprintf(
+				"The failed create left container %s; remove it with `container delete`: %s", name, err))
+		}
+	}
 }
 
 func (r *containerResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -295,6 +357,9 @@ func (r *containerResource) Update(ctx context.Context, req resource.UpdateReque
 	}
 	name := plan.ID.ValueString()
 	if !plan.Running.Equal(state.Running) {
+		if !r.checkOwned(ctx, name, state.ResourceUUID, &resp.Diagnostics) {
+			return
+		}
 		var err error
 		if plan.Running.ValueBool() {
 			err = r.client.StartContainer(ctx, name)
@@ -325,6 +390,13 @@ func (r *containerResource) Delete(ctx context.Context, req resource.DeleteReque
 	if c == nil {
 		return // already gone
 	}
+	if !ownedBy(c, state.ResourceUUID) {
+		resp.Diagnostics.AddError("Refusing to delete a container this resource did not create", fmt.Sprintf(
+			"Container %s exists, but not the one created for this resource: it does not carry the label %s=%s. "+
+				"It was left alone. If the resource is gone, remove it from state with `terraform state rm`.",
+			c.Name, uuidLabel, state.ResourceUUID.ValueString()))
+		return
+	}
 	if err := r.client.DeleteContainer(ctx, c.Name); err != nil {
 		resp.Diagnostics.AddError("Deleting container failed", err.Error())
 	}
@@ -347,9 +419,17 @@ func (r *containerResource) read(ctx context.Context, name string, prior contain
 		missing()
 		return
 	}
+	if !ownedBy(c, prior.ResourceUUID) {
+		// Deleted and created again under the name, by someone else: ours is gone.
+		diags.AddWarning("Container replaced outside Terraform", fmt.Sprintf(
+			"Container %s exists, but not the one created for this resource: it does not carry the label %s=%s. "+
+				"It is left alone; this resource's container is treated as gone.", name, uuidLabel, prior.ResourceUUID.ValueString()))
+		missing()
+		return
+	}
 	m := containerValue(ctx, c, diags)
 	m.Env = labelsValue(ctx, c.Env, prior.Env, diags)
-	m.Labels = labelsValue(ctx, c.Labels, prior.Labels, diags)
+	m.Labels = labelsValue(ctx, userLabels(c.Labels), prior.Labels, diags)
 	if !prior.Image.IsNull() && !prior.Image.IsUnknown() {
 		resolved, err := r.client.ImageName(ctx, prior.Image.ValueString())
 		if err != nil {
@@ -369,6 +449,32 @@ func (r *containerResource) read(ctx context.Context, name string, prior contain
 	keepEmptyCollections(ctx, st, &prior, diags)
 }
 
+// ownedBy reports whether c is the container of a resource with the uuid
+// in state. A resource without one, imported explicitly or from before
+// containers were stamped, matches by name.
+func ownedBy(c *client.Container, uuid types.String) bool {
+	return uuid.IsNull() || uuid.IsUnknown() || uuid.ValueString() == "" || c.Labels[uuidLabel] == uuid.ValueString()
+}
+
+// checkOwned reports whether the container named name exists and is the
+// resource's, adding an error if not.
+func (r *containerResource) checkOwned(ctx context.Context, name string, uuid types.String, diags *diag.Diagnostics) bool {
+	c, err := r.client.Container(ctx, name)
+	switch {
+	case err != nil:
+		diags.AddError("Reading container failed", err.Error())
+	case c == nil:
+		diags.AddError("Container not found", "container "+name+" does not exist")
+	case !ownedBy(c, uuid):
+		diags.AddError("Refusing to change a container this resource did not create", fmt.Sprintf(
+			"Container %s exists, but not the one created for this resource: it does not carry the label %s=%s.",
+			name, uuidLabel, uuid.ValueString()))
+	default:
+		return true
+	}
+	return false
+}
+
 // containerValue is the container as the runtime reports it: the image
 // fully qualified, memory in the largest whole unit, empty maps and
 // collections null.
@@ -384,6 +490,8 @@ func containerValue(ctx context.Context, c *client.Container, diags *diag.Diagno
 		Labels:  labelsValue(ctx, c.Labels, types.MapNull(types.StringType), diags),
 		Running: types.BoolValue(c.State == "running"),
 		State:   types.StringValue(c.State),
+
+		ResourceUUID: nullIfEmpty(c.Labels[uuidLabel]),
 	}
 	readAttachments(ctx, c, &m, diags)
 	readOptions(ctx, c, &m, diags)
