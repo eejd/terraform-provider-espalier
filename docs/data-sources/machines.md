@@ -32,18 +32,20 @@ output "default_machine" {
 
 Read-Only:
 
-- `cpus` (Number) Number of CPUs. Defaults to the runtime's.
-- `default` (Boolean) Whether this is the default machine, which `container machine` commands use without `--name`. Set to `true` to make it the default; to change the default, set it on another machine (`false` cannot be set).
+- `container_id` (String) Identifier of the machine's own container, e.g. `dev-b5a446`, which a machine of the same name created later does not share.
+- `cpus` (Number) Number of CPUs, from 1 to 4. Required: this fork only creates bounded machines.
+- `created` (String) When the machine was created, as the runtime reports it.
+- `default` (Boolean) Whether this is the default machine, which `container machine` commands use without `--name`. Only reported: this provider never changes the default machine, though the runtime makes the first machine on a host its default.
 - `digest` (String) Digest of the image.
 - `disk_size` (Number) Disk space the machine uses, in bytes.
 - `gid` (Number) Account group ID. Defaults to the host user's.
 - `home` (String) Home directory of the account. Defaults to `/home/<user>`.
-- `home_mount` (String) How the host user's home directory is mounted: `rw`, `ro` or `none`. Defaults to `rw`.
+- `home_mount` (String) How the host user's home directory is mounted. Required, and only `none` is allowed: the runtime's default, `rw`, would give the machine write access to the host user's whole home directory, so this fork makes the choice explicit and refuses the others.
 - `id` (String) The machine's name.
 - `image` (String) Image reference, resolved like `espalier_image`'s `name`; pulled if missing.
 - `ip_address` (String) IP address of the running machine; it may change when the machine restarts.
 - `kernel` (String) Always null: the runtime does not report the kernel.
-- `memory` (String) Memory, at least `1G`, with an optional `K`, `M`, `G`, `T` or `P` suffix. Defaults to half the host's.
+- `memory` (String) Memory, from `1G` to `8G`, with an optional `K`, `M`, `G`, `T` or `P` suffix. Required: this fork only creates bounded machines.
 - `name` (String) Name of the machine.
 - `platform` (String) Platform of a multi-platform image (`os/arch[/variant]`). Defaults to `linux/arm64`.
 - `running` (Boolean) Whether the machine should run. Changes start or stop it in place; a machine stopped outside Terraform is started again. Defaults to `true`.

@@ -20,11 +20,13 @@ import (
 	"github.com/thorstenpfister/terraform-provider-espalier/internal/client"
 )
 
-func optionsConfig(dir, platform, shm string) string {
+func optionsConfig(platform, shm string) string {
 	return fmt.Sprintf(`
 resource "espalier_container" "test" {
   name      = "espalier-test-options"
   image     = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command   = ["sleep", "3600"]
   scheme    = "https"
   platform  = %q
@@ -39,24 +41,22 @@ resource "espalier_container" "test" {
     search_domains = ["a.espalier.test"]
     options        = ["ndots:2"]
   }
-  ulimits         = [{ name = "nofile", soft = 1024, hard = 2048 }]
-  publish_sockets = [{ host_path = "%s/s.sock", container_path = "/run/s.sock" }]
+  ulimits = [{ name = "nofile", soft = 1024, hard = 2048 }]
 }
 
 data "espalier_container" "test" {
   name = espalier_container.test.name
-}`, platform, shm, dir)
+}`, platform, shm)
 }
 
 func TestAccContainerOptions(t *testing.T) {
 	addr, data := "espalier_container.test", "data.espalier_container.test"
-	dir := t.TempDir()
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProviders,
 		CheckDestroy:             checkContainersGone("espalier-test-options"),
 		Steps: []resource.TestStep{
 			{
-				Config: optionsConfig(dir, "linux/arm64", "128M"),
+				Config: optionsConfig("linux/arm64", "128M"),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("state"), knownvalue.StringExact("running")),
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("platform"), knownvalue.StringExact("linux/arm64")),
@@ -84,13 +84,13 @@ func TestAccContainerOptions(t *testing.T) {
 			},
 			// The same platform and size, written differently: no replacement.
 			{
-				Config: optionsConfig(dir, "linux/arm64/v8", "131072K"),
+				Config: optionsConfig("linux/arm64/v8", "131072K"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
 				}},
 			},
 			{
-				Config: optionsConfig(dir, "linux/arm64/v8", "256M"),
+				Config: optionsConfig("linux/arm64/v8", "256M"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
 				}},
@@ -110,6 +110,8 @@ func TestAccContainerNoDNS(t *testing.T) {
 resource "espalier_container" "test" {
   name    = "espalier-test-no-dns"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command = ["sleep", "3600"]
   no_dns  = true
 }`,
@@ -129,6 +131,8 @@ func vmConfig(kernel, initImage, kernelArg string) string {
 resource "espalier_container" "test" {
   name            = "espalier-test-vm"
   image           = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command         = ["sleep", "3600"]
   kernel          = %q
   kernel_args     = [%q]
@@ -243,6 +247,8 @@ func TestAccContainerTTY(t *testing.T) {
 resource "espalier_container" "test" {
   name    = "espalier-test-tty"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command = ["sh"]
   tty     = true
 }`,
@@ -264,6 +270,7 @@ func TestAccContainerOptionsInvalid(t *testing.T) {
 		`ulimits = [{ name = "nofile", soft = 2, hard = 1 }]`:                          "exceeds its hard",
 		`ulimits = [{ name = "RLIMIT_NOFILE", soft = 1, hard = 1 }]`:                   "limit name in lower",
 		`publish_sockets = [{ host_path = "s.sock", container_path = "/run/s.sock" }]`: "absolute path",
+		`ssh = true`:                         "SSH agent forwarding",
 		`scheme = "ftp"`:                     "value must be one of",
 		`shm_size = "64MB"`:                  "number of bytes",
 		`kernel = "vmlinux"`:                 "absolute path",
@@ -275,6 +282,8 @@ func TestAccContainerOptionsInvalid(t *testing.T) {
 resource "espalier_container" "test" {
   name  = "espalier-test-invalid"
   image = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   %s
 }`, extra),
 			PlanOnly:    true,

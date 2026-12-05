@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-func attachedConfig(dir string, hostPort int) string {
+func attachedConfig(hostPort int) string {
 	return fmt.Sprintf(`
 resource "espalier_network" "test" {
   name   = "espalier-test-ctr-net"
@@ -29,6 +29,8 @@ resource "espalier_container" "test" {
   name    = "espalier-test-attached"
   image   = "busybox:1.37"
   command = ["sleep", "3600"]
+  cpus    = 1
+  memory  = "256M"
 
   networks = [
     {
@@ -41,25 +43,22 @@ resource "espalier_container" "test" {
   ]
   mounts = [
     { type = "volume", source = espalier_volume.test.name, target = "/data" },
-    { type = "bind", source = %q, target = "/host", read_only = true },
     { type = "tmpfs", target = "/scratch" },
   ]
   ports = [
     { host_ip = "127.0.0.1", host_port = %d, container_port = 80 },
-    { host_port = %d, container_port = 53, protocol = "udp" },
+    { host_ip = "127.0.0.1", host_port = %d, container_port = 53, protocol = "udp" },
   ]
-  cap_add  = ["CAP_NET_RAW"]
   cap_drop = ["CAP_MKNOD"]
 }
 
 data "espalier_container" "test" {
   name = espalier_container.test.name
-}`, dir, hostPort, hostPort)
+}`, hostPort, hostPort)
 }
 
 func TestAccContainerAttachments(t *testing.T) {
 	addr, data := "espalier_container.test", "data.espalier_container.test"
-	dir := t.TempDir()
 	net := func(i int, key string) tfjsonpath.Path {
 		return tfjsonpath.New("networks").AtSliceIndex(i).AtMapKey(key)
 	}
@@ -70,7 +69,7 @@ func TestAccContainerAttachments(t *testing.T) {
 		CheckDestroy:             checkContainersGone("espalier-test-attached"),
 		Steps: []resource.TestStep{
 			{
-				Config: attachedConfig(dir, 18091),
+				Config: attachedConfig(18091),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(addr, net(0, "mtu"), knownvalue.Int64Exact(1400)),
 					statecheck.ExpectKnownValue(addr, net(1, "network"), knownvalue.StringExact("default")),
@@ -85,7 +84,7 @@ func TestAccContainerAttachments(t *testing.T) {
 					statecheck.CompareValuePairs(addr, tfjsonpath.New("networks"), data, tfjsonpath.New("networks"), compare.ValuesSame()),
 					statecheck.CompareValuePairs(addr, tfjsonpath.New("addresses"), data, tfjsonpath.New("addresses"), compare.ValuesSame()),
 					statecheck.ExpectKnownValue(data, tfjsonpath.New("image"), knownvalue.StringExact("docker.io/library/busybox:1.37")),
-					statecheck.ExpectKnownValue(data, tfjsonpath.New("cap_add"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("CAP_NET_RAW")})),
+					statecheck.ExpectKnownValue(data, tfjsonpath.New("cap_drop"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("CAP_MKNOD")})),
 					statecheck.ExpectKnownValue(data, net(0, "aliases"), knownvalue.ListExact([]knownvalue.Check{knownvalue.StringExact("attached.espalier.test")})),
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("ports"), knownvalue.ListExact([]knownvalue.Check{
 						knownvalue.ObjectExact(map[string]knownvalue.Check{
@@ -93,7 +92,7 @@ func TestAccContainerAttachments(t *testing.T) {
 							"container_port": knownvalue.Int64Exact(80), "protocol": knownvalue.StringExact("tcp"),
 						}),
 						knownvalue.ObjectExact(map[string]knownvalue.Check{
-							"host_ip": knownvalue.StringExact("0.0.0.0"), "host_port": knownvalue.Int64Exact(18091),
+							"host_ip": knownvalue.StringExact("127.0.0.1"), "host_port": knownvalue.Int64Exact(18091),
 							"container_port": knownvalue.Int64Exact(53), "protocol": knownvalue.StringExact("udp"),
 						}),
 					})),
@@ -107,9 +106,9 @@ func TestAccContainerAttachments(t *testing.T) {
 				ImportStateVerifyIgnore: []string{"image"},
 			},
 			// Unchanged: no diff, even with the runtime's defaults filled in.
-			{Config: attachedConfig(dir, 18091), PlanOnly: true},
+			{Config: attachedConfig(18091), PlanOnly: true},
 			{
-				Config: attachedConfig(dir, 18092),
+				Config: attachedConfig(18092),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
 				}},
@@ -122,19 +121,21 @@ func TestAccContainerInvalid(t *testing.T) {
 	config := func(extra string) string {
 		return fmt.Sprintf(`
 resource "espalier_container" "test" {
-  name  = "espalier-test-invalid"
-  image = "busybox:1.37"
+  name   = "espalier-test-invalid"
+  image  = "busybox:1.37"
+  cpus   = 1
+  memory = "256M"
   %s
 }`, extra)
 	}
 	var steps []resource.TestStep
 	for extra, msg := range map[string]string{
-		`mounts = [{ type = "tmpfs", source = "x", target = "/t" }]`:              "takes no source",
-		`mounts = [{ type = "volume", target = "/t" }]`:                           "needs a source",
-		`mounts = [{ type = "bind", source = "rel", target = "/t" }]`:             "absolute host",
-		`cap_add = ["net_raw"]`:                                                   "as the runtime",
+		`mounts = [{ type = "tmpfs", source = "x", target = "/t" }]`:                "takes no source",
+		`mounts = [{ type = "volume", target = "/t" }]`:                             "needs a source",
+		`mounts = [{ type = "bind", source = "/tmp", target = "/t" }]`:              "Bind mounts are not allowed",
+		`ports = [{ host_ip = "0.0.0.0", host_port = 18099, container_port = 80 }]`: "loopback",
+		`cap_add = ["net_raw"]`: "as the runtime",
 		`networks = [{ network = "default", mac_address = "02:42:AC:11:00:02" }]`: "MAC address in lower",
-		`memory = "1.5G"`: "number of bytes",
 	} {
 		steps = append(steps, resource.TestStep{Config: config(extra), PlanOnly: true, ExpectError: regexp.MustCompile(msg)})
 	}

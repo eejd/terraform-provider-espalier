@@ -27,7 +27,7 @@ func TestMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &Machine{
-		Name: "dev", Image: "docker.io/library/alpine:3.22", Digest: "sha256:bfe7", Platform: "linux/arm64",
+		Name: "dev", ContainerID: "dev-b5a446", Created: "2026-11-13T10:59:52Z", Image: "docker.io/library/alpine:3.22", Digest: "sha256:bfe7", Platform: "linux/arm64",
 		User: "me", UID: 501, GID: 20, Home: "/home/me", CPUs: 2, MemoryBytes: 1 << 30, HomeMount: "none",
 		Default: true, Status: "running", IPAddress: "192.168.64.120", DiskSize: 43614208,
 	}
@@ -51,7 +51,7 @@ func TestMachineArgs(t *testing.T) {
 	c := CLI{Run: run}
 	uid, gid, on := int64(1000), int64(0), true
 	ctx := context.Background()
-	if err := c.CreateMachine(ctx, MachineSpec{Name: "dev", Image: "alpine:3.22", Platform: "linux/arm64", User: "dev", UID: &uid, GID: &gid, Home: "/home/dev", Scheme: "http", SetDefault: true, Boot: true}); err != nil {
+	if err := c.CreateMachine(ctx, MachineSpec{Name: "dev", Image: "alpine:3.22", Platform: "linux/arm64", User: "dev", UID: &uid, GID: &gid, Home: "/home/dev", Scheme: "http", Boot: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.CreateMachine(ctx, MachineSpec{Name: "dev2", Image: "alpine:3.22", Settings: MachineSettings{CPUs: 2, Memory: "4G", HomeMount: "ro", Virtualization: &on, Kernel: "/k"}}); err != nil {
@@ -67,7 +67,7 @@ func TestMachineArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"machine create --name dev --progress none --platform linux/arm64 --user dev --home /home/dev --scheme http --uid 1000 --gid 0 --set-default alpine:3.22",
+		"machine create --name dev --progress none --platform linux/arm64 --user dev --home /home/dev --scheme http --uid 1000 --gid 0 alpine:3.22",
 		"machine create --name dev2 --progress none --cpus 2 --memory 4G --home-mount ro --kernel /k --virtualization --no-boot alpine:3.22",
 		"machine set --name dev cpus=2 memory=4G home-mount=ro kernel=/k virtualization=true",
 		"machine run --name dev true",

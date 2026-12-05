@@ -52,6 +52,8 @@ func TestAccContainerEmptyCollections(t *testing.T) {
 resource "espalier_container" "test" {
   name    = "espalier-test-empty"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command = ["sleep", "3600"]
   %s
 }`, collections)
@@ -101,6 +103,8 @@ func TestAccContainerEmptyDNS(t *testing.T) {
 resource "espalier_container" "test" {
   name    = "espalier-test-empty-dns"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   command = ["sleep", "3600"]
   %s
 }`, dns)

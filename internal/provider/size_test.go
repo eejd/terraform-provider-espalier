@@ -8,7 +8,11 @@ func TestSize(t *testing.T) {
 			t.Errorf("parseSize(%q) = %d, %t; want %d", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{"", "1.5G", "1g", "M", "-1"} {
+	// The largest sizes that fit are accepted, and one more does not wrap around.
+	if got, ok := parseSize("8191P"); !ok || got != 8191<<50 {
+		t.Errorf("parseSize(8191P) = %d, %t", got, ok)
+	}
+	for _, in := range []string{"", "1.5G", "1g", "M", "-1", "8192P", "17179869188G", "9223372036854775808", "99999999999999999999K"} {
 		if _, ok := parseSize(in); ok {
 			t.Errorf("parseSize(%q) accepted", in)
 		}

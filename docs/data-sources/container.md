@@ -33,23 +33,23 @@ output "dns_ipv4" {
 ### Read-Only
 
 - `addresses` (Attributes List) Addresses of the running container, one per network. Empty while it is stopped; they may change when it restarts. (see [below for nested schema](#nestedatt--addresses))
-- `cap_add` (Set of String) Linux capabilities to add, e.g. `CAP_NET_ADMIN`, or `ALL`.
+- `cap_add` (Set of String) Linux capabilities to add. Not allowed: this provider never adds capabilities.
 - `cap_drop` (Set of String) Linux capabilities to drop, e.g. `CAP_MKNOD`, or `ALL`.
 - `command` (List of String) Arguments to the entrypoint, like Docker's `CMD` and Kubernetes' `args`; for an image without an entrypoint, the whole process. Defaults to the image's command.
-- `cpus` (Number) Number of CPUs. Defaults to the runtime's `container.cpus` property.
+- `cpus` (Number) Number of CPUs, from 1 to 4. Required: this fork only creates bounded containers.
 - `dns` (Attributes) Resolver configuration. The runtime's defaults apply to whatever is not set. (see [below for nested schema](#nestedatt--dns))
 - `entrypoint` (List of String) Executable and leading arguments that replace the image's entrypoint; the image's command is then dropped too, as with Docker. Defaults to the image's entrypoint (null if it has none).
-- `env` (Map of String) Environment variables, on top of the image's environment.
+- `env` (Map of String, Sensitive) Environment variables, on top of the image's environment. Their values are sensitive and never shown in errors or logs.
 - `id` (String) The container's name.
 - `image` (String) Image reference, resolved like `espalier_image`'s `name`. The runtime pulls it if it is missing; use `espalier_image` to control pulling and pin versions.
 - `init` (Boolean) Run an init process that forwards signals and reaps zombies. Defaults to `false`.
 - `init_image` (String) Always null: the runtime does not report the init image.
 - `kernel` (String) Always null: the runtime does not report the kernel.
 - `kernel_args` (List of String) Always null: the runtime does not report the kernel arguments.
-- `labels` (Map of String) Labels attached to the container.
+- `labels` (Map of String) Labels attached to the container. `owner` and `espalier.resource-uuid` are set by the provider to tell the containers it created from others, and cannot be configured.
 - `masked_paths` (List of String) Paths in the container that are hidden, including the runtime's defaults; null while only the defaults apply.
-- `memory` (String) Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`. Defaults to the runtime's `container.memory` property.
-- `mounts` (Attributes List) Filesystems to mount. (see [below for nested schema](#nestedatt--mounts))
+- `memory` (String) Memory in bytes, with an optional `K`, `M`, `G`, `T` or `P` suffix, e.g. `512M`, at most `8G`. Required: this fork only creates bounded containers.
+- `mounts` (Attributes List) Filesystems to mount. Of the types, `bind` is not allowed: this provider never shares host directories with a container. (see [below for nested schema](#nestedatt--mounts))
 - `networks` (Attributes List) Networks to attach, in order; the first is the primary one. Defaults to the runtime's `default` network. (see [below for nested schema](#nestedatt--networks))
 - `no_dns` (Boolean) Leave the container without any DNS configuration (`--no-dns`). Conflicts with `dns`. Without either, the runtime configures its own resolver. Defaults to `false`.
 - `platform` (String) Platform of a multi-platform image (`os/arch[/variant]`, e.g. `linux/amd64`, which runs with Rosetta). Defaults to the host's. The runtime records the variant: `linux/arm64` and `linux/arm64/v8` are the same.
@@ -57,6 +57,7 @@ output "dns_ipv4" {
 - `publish_sockets` (Attributes List) Unix sockets in the container to publish on the host. (see [below for nested schema](#nestedatt--publish_sockets))
 - `read_only` (Boolean) Mount the root filesystem read-only. Defaults to `false`.
 - `read_only_paths` (List of String) Paths in the container that are read-only, including the runtime's defaults; null while only the defaults apply.
+- `resource_uuid` (String) Identifies this resource's container: the provider stamps it, with `owner=espalier-hive`, as the label `espalier.resource-uuid` when it creates the container, and only deletes or changes a container that still has it. Null for an imported container that has no such label.
 - `rosetta` (Boolean) Enable Rosetta, to run x86-64 binaries. Defaults to `false`.
 - `running` (Boolean) Whether the container should run. Changes start or stop it in place; a container stopped outside Terraform is started again. Defaults to `true`.
 - `runtime` (String) Runtime handler (plugin) that runs the container. Defaults to `container-runtime-linux`.
@@ -121,7 +122,7 @@ Read-Only:
 Read-Only:
 
 - `container_port` (Number) Container port.
-- `host_ip` (String) Host address to listen on. Defaults to `0.0.0.0`, all IPv4 addresses.
+- `host_ip` (String) Host address to listen on: `127.0.0.1` or `::1`. Required, as this provider publishes ports on loopback only, never on all addresses.
 - `host_port` (Number) Host port.
 - `protocol` (String) `tcp` or `udp`. Defaults to `tcp`.
 

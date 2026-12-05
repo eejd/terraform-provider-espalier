@@ -81,17 +81,17 @@ func computedAttributes(attrs map[string]rschema.Attribute) map[string]dschema.A
 		desc := a.GetMarkdownDescription()
 		switch a := a.(type) {
 		case rschema.StringAttribute:
-			out[name] = dschema.StringAttribute{MarkdownDescription: desc, Computed: true}
+			out[name] = dschema.StringAttribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive()}
 		case rschema.Int64Attribute:
-			out[name] = dschema.Int64Attribute{MarkdownDescription: desc, Computed: true}
+			out[name] = dschema.Int64Attribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive()}
 		case rschema.BoolAttribute:
-			out[name] = dschema.BoolAttribute{MarkdownDescription: desc, Computed: true}
+			out[name] = dschema.BoolAttribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive()}
 		case rschema.ListAttribute:
-			out[name] = dschema.ListAttribute{MarkdownDescription: desc, Computed: true, ElementType: a.ElementType}
+			out[name] = dschema.ListAttribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive(), ElementType: a.ElementType}
 		case rschema.SetAttribute:
-			out[name] = dschema.SetAttribute{MarkdownDescription: desc, Computed: true, ElementType: a.ElementType}
+			out[name] = dschema.SetAttribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive(), ElementType: a.ElementType}
 		case rschema.MapAttribute:
-			out[name] = dschema.MapAttribute{MarkdownDescription: desc, Computed: true, ElementType: a.ElementType}
+			out[name] = dschema.MapAttribute{MarkdownDescription: desc, Computed: true, Sensitive: a.IsSensitive(), ElementType: a.ElementType}
 		case rschema.SingleNestedAttribute:
 			out[name] = dschema.SingleNestedAttribute{MarkdownDescription: desc, Computed: true, Attributes: computedAttributes(a.Attributes)}
 		case rschema.ListNestedAttribute:

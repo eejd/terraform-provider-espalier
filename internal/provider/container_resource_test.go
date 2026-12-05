@@ -129,6 +129,8 @@ func TestAccContainerDefaults(t *testing.T) {
 resource "espalier_container" "test" {
   name    = "espalier-test-defaults"
   image   = "busybox:1.37"
+  cpus    = 1
+  memory  = "256M"
   running = false
 }`,
 			ConfigStateChecks: []statecheck.StateCheck{
@@ -166,6 +168,8 @@ func entrypointConfig(extra string) string {
 resource "espalier_container" "test" {
   name    = "espalier-test-entrypoint"
   image   = %q
+  cpus    = 1
+  memory  = "256M"
   running = false
   %s
 }`, entrypointImage, extra)

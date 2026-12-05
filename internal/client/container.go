@@ -265,7 +265,9 @@ func (c CLI) CreateContainer(ctx context.Context, spec ContainerSpec) error {
 	}
 	for _, p := range spec.Ports {
 		publish := fmt.Sprintf("%d:%d/%s", p.HostPort, p.ContainerPort, p.Protocol)
-		if p.HostIP != "" {
+		if strings.Contains(p.HostIP, ":") { // IPv6
+			publish = "[" + p.HostIP + "]:" + publish
+		} else if p.HostIP != "" {
 			publish = p.HostIP + ":" + publish
 		}
 		args = append(args, "--publish", publish)
@@ -281,12 +283,13 @@ func (c CLI) CreateContainer(ctx context.Context, spec ContainerSpec) error {
 		args = append(args, "--entrypoint", spec.Entrypoint[0])
 	}
 	args = append(args, spec.Image)
+	shown := len(args) // the process that follows may carry secrets
 	if len(spec.Entrypoint) > 1 {
 		args = append(args, spec.Entrypoint[1:]...)
 	}
 	args = append(args, spec.Command...)
 	_, err := c.Run(ctx, args...)
-	return err
+	return showOnly(err, shown)
 }
 
 func (c CLI) StartContainer(ctx context.Context, name string) error {

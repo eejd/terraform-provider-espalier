@@ -4,11 +4,14 @@ page_title: "espalier_image Resource - espalier"
 subcategory: ""
 description: |-
   An image pulled into the container runtime (container image pull). An image removed outside Terraform is pulled again. A tag that moves upstream is not followed: pin a digest (name@sha256:…) or change name to pull a new version.
+  This fork never adopts an image: creating one that is on the host already fails, and an image is only deleted while it still has the digest it was pulled with. Importing is the explicit way to adopt an image.
 ---
 
 # espalier_image (Resource)
 
 An image pulled into the container runtime (`container image pull`). An image removed outside Terraform is pulled again. A tag that moves upstream is not followed: pin a digest (`name@sha256:…`) or change `name` to pull a new version.
+
+This fork never adopts an image: creating one that is on the host already fails, and an image is only deleted while it still has the `digest` it was pulled with. Importing is the explicit way to adopt an image.
 
 ## Example Usage
 

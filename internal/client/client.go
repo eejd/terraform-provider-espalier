@@ -58,7 +58,6 @@ type Client interface {
 	SetMachine(ctx context.Context, name string, settings MachineSettings) error
 	StartMachine(ctx context.Context, name string) error
 	StopMachine(ctx context.Context, name string) error
-	SetDefaultMachine(ctx context.Context, name string) error
 	// Machine returns nil, without an error, if the machine does not exist.
 	Machine(ctx context.Context, name string) (*Machine, error)
 	Machines(ctx context.Context) ([]Machine, error)
